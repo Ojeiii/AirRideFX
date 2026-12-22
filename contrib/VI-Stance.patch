@@ -1,0 +1,748 @@
+diff --git a/README.md b/README.md
+index ac27d37..165c92d 100644
+--- a/README.md
++++ b/README.md
+@@ -11,6 +11,12 @@ Extract both folders from the ZIP for the panel and optional phone app.
+ For F6 only, keep `plugins/` and the three `scripts/lib/vi_stance_*` files.
+ See [phone setup](#phone-app-optional) for the optional phone files.
+ 
++### Optional AirRideFX pack
++
++[AirRideFX](airridefx/README.md) adds synthesized valve and compressor sounds
++and Alt shortcuts for three Airfit presets. The default installation stays
++silent and leaves both Alt keys available.
++
+ ### Shop access
+ 
+ Use **F6 → Shop access: ON** while driving, before approaching a Pay 'n' Spray.
+diff --git a/airridefx/README.md b/airridefx/README.md
+new file mode 100644
+index 0000000..5f4550b
+--- /dev/null
++++ b/airridefx/README.md
+@@ -0,0 +1,31 @@
++# AirRideFX for Airfit
++
++This optional companion adds synthetic suspension sounds and two Alt shortcuts to the car selected in VI-Stance. The standard build works without it. It requires a VI-Stance UI with the AirRideFX module loader, VISE Luau and Windows WAV playback.
++
++## Build and install
++
++1. Install VI-Stance from this branch first. An older UI without the module loader will ignore the pack.
++2. In a Python environment with NumPy and SciPy, run `python airridefx/build.py` from the repository root. The generator has been tested with NumPy 2.3.5 and SciPy 1.17.0. Python is only needed for building.
++3. Exit the game. Extract the **scripts** folder from `dist/AirRideFX-0.3.3.zip` into the runner directory alongside **plugins**. The add-on does not replace the main template or include any VISE binaries.
++4. In a car, open **F6 → Airfit**. Find **AirRideFX** below Duration. Choose Normal and After rise, then try **Rise + pump**.
++
++## Controls
++
++Save different front or rear heights in slots 1 and 2. Slot 3 is optional. Close F6 and wait for the current transition to finish.
++
++| Key | Action |
++| --- | --- |
++| Tap Left Alt | Toggle slots 1 and 2. From a distinct slot 3 height, return to slot 2. |
++| Tap Right Alt in under 180 ms | Apply slot 3 if saved. |
++
++These are independent of the regular preset bindings. They still work with audio muted. Avoid AltGr layouts that send Ctrl+Alt. TrueKeys users can disable any existing Left Alt macro, comment out the native `RAlt = VEH_ROOF` binding and add `RAlt = hold:VEH_ROOF` under `[car : vehicle]` with a 220 ms hold threshold. Check roof behavior on your setup.
++
++## Sound behavior
++
++The module watches Airfit transitions. It selects a WAV after 3 mm of movement. After rise plays a combined clip with a 450 ms gap followed by 6.4 seconds of pump noise. After drop plays the pump separately after a completed drop of at least 8 mm, with a ten-second cooldown. New audio can interrupt playback. Timing can drift on a stalled transition. Stock suspension controls, individual edits, bikes and Static mode do not start automatic sounds.
++
++The helper keeps sound preferences separate from the strict VI-Stance command file. To uninstall, exit the game and remove only `scripts/lib/vi_stance_airridefx.luau`, `scripts/airridefx_prefs.luau` and `scripts/airridefx/`. Restore any TrueKeys changes. Leave profiles and airlift settings intact.
++
++## Testing
++
++Run `lua airridefx/test.lua` from the repository root with Lua 5.3 or later. The tests simulate a car and the VISE callbacks. The build also checks all 146 WAVs and reopens the package. Live Windows playback and shortcut behavior require an in-game check.
+diff --git a/airridefx/airridefx_prefs.luau b/airridefx/airridefx_prefs.luau
+new file mode 100644
+index 0000000..9a77f37
+--- /dev/null
++++ b/airridefx/airridefx_prefs.luau
+@@ -0,0 +1,36 @@
++-- AirRideFX. This script owns its own VISE store. Never put
++-- preferences into the strict VI-Stance command document.
++local bus = vise.events
++if not bus or not bus.on or not bus.emit then return end
++local function valid(n)
++    return n == 1 or n == 2 or n == 3
++end
++local function pair(data)
++    if type(data) == "table" and valid(data.level) and valid(data.compressor) then
++        return {level = data.level, compressor = data.compressor}
++    end
++end
++local ok, stored = pcall(vise.storage.get, "sound")
++local current = ok and pair(stored) or {level = 1, compressor = 2}
++local reply, changed = false, false
++bus.on("airridefx.v031.get", function() reply = true end)
++bus.on("airridefx.v031.set", function(payload)
++    local nextPair = pair(payload)
++    if nextPair then current, changed = nextPair, true end
++end)
++local function flush()
++    if not changed then return end
++    changed = false
++    local sent, result = pcall(vise.storage.set, "sound", current)
++    if not sent or result == false then
++        vise.log("[AirRideFX] Could not save sound preferences. Using session values.")
++    end
++end
++vise.on_tick(function()
++    flush()
++    if reply then
++        reply = false
++        pcall(bus.emit, "airridefx.v031.reply", current)
++    end
++end)
++vise.on_unload(flush)
+diff --git a/airridefx/build.py b/airridefx/build.py
+new file mode 100644
+index 0000000..3bd132e
+--- /dev/null
++++ b/airridefx/build.py
+@@ -0,0 +1,59 @@
++"""Generate a separate AirRideFX add-on archive without changing the base release."""
++import subprocess
++import sys
++import tempfile
++import wave
++import zipfile
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++ROOT = HERE.parent
++
++
++def pcm(path, ms):
++    with wave.open(str(path), 'rb') as w:
++        if w.getparams()[:4] != (1, 2, 32000, ms * 32):
++            raise ValueError(f'Invalid WAV header in {path.name}')
++        frames = w.readframes(w.getnframes())
++        if len(frames) != ms * 64 or not any(frames):
++            raise ValueError(f'Incomplete or silent audio in {path.name}')
++        return frames
++
++
++def validate(folder):
++    durations = {int(p.stem[3:]) for p in folder.glob('up_*.wav')}
++    if len(durations) != 24 or len(list(folder.glob('*.wav'))) != 146:
++        raise ValueError('Incomplete AirRideFX sound set')
++    for prefix in ('', 'soft_'):
++        pump = pcm(folder / f'{prefix}compressor.wav', 6400)
++        for ms in durations:
++            pcm(folder / f'{prefix}down_{ms}.wav', ms)
++            rise = pcm(folder / f'{prefix}up_{ms}.wav', ms)
++            refill = pcm(folder / f'{prefix}fill_{ms}.wav', ms + 6850)
++            if refill != rise + bytes(450 * 64) + pump:
++                raise ValueError(f'Invalid refill sequence at {ms} ms')
++
++
++def main():
++    output = ROOT / 'dist' / 'AirRideFX-0.3.3.zip'
++    output.parent.mkdir(exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=output.parent) as workspace:
++        audio = Path(workspace) / 'audio'
++        subprocess.run([sys.executable, str(HERE / 'generate_sounds.py'), str(audio)], check=True)
++        validate(audio)
++        archive = Path(workspace) / output.name
++        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as package:
++            package.write(HERE / 'vi_stance_airridefx.luau', 'scripts/lib/vi_stance_airridefx.luau')
++            package.write(HERE / 'airridefx_prefs.luau', 'scripts/airridefx_prefs.luau')
++            package.write(HERE / 'README.md', 'AirRideFX.md')
++            for sound in sorted(audio.glob('*.wav')):
++                package.write(sound, 'scripts/airridefx/' + sound.name)
++        with zipfile.ZipFile(archive) as package:
++            if package.testzip() or len(package.namelist()) != 149:
++                raise ValueError('Archive verification failed')
++        archive.replace(output)
++    print(output)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/airridefx/generate_sounds.py b/airridefx/generate_sounds.py
+new file mode 100644
+index 0000000..9c56f8a
+--- /dev/null
++++ b/airridefx/generate_sounds.py
+@@ -0,0 +1,112 @@
++import numpy as np
++from scipy.signal import butter,sosfilt,fftconvolve
++from scipy.io import wavfile
++from pathlib import Path
++sr=32000
++import argparse
++
++parser = argparse.ArgumentParser(description="Build the AirRideFX WAV library from synthetic waveforms.")
++parser.add_argument("output",type=Path,help="Directory for the generated files")
++out=parser.parse_args().output
++out.mkdir(parents=True,exist_ok=True)
++durations=[250,500,750,1000,1250,1500,1750,2000,2250,2500,2750,3000,3250,3500,3750,4000,4500,5000,5500,6000,7000,8000,9000,10000]
++rng=np.random.default_rng(33042)
++pi=np.pi
++def norm(x):return x/(np.std(x)+1e-12)
++def filt(x,lo,hi,n=2):
++ return sosfilt(butter(n,[lo,hi],btype='bandpass',fs=sr,output='sos'),x)
++def ramp(t,width):
++ return 0.5-0.5*np.cos(pi*np.clip(t/width,0,1))
++def noise(t,l,h):return norm(filt(rng.normal(size=t.size),l,h))
++def flutter(t,hz):
++ return np.interp(t,np.arange(int(t[-1]*hz)+3)/hz,rng.normal(size=int(t[-1]*hz)+3))
++def phase(freq):return 2*pi*np.cumsum(freq)/sr
++def click(t,start,weight=1):
++ u=t-start; p=np.maximum(u,0)
++ return weight*ramp(u,.0005)*(np.exp(-p/.003)*noise(t,1150,7300)+
++    np.exp(-p/.009)*(.8*np.sin(2*pi*1350*p)+1.33*np.sin(2*pi*543*p)+.7*np.sin(2*pi*2430*p))+
++    1.4*np.exp(-p/.016)*np.sin(2*pi*167*p))
++def body(x):
++ # short early reflections off undertray, ground, bumper and chassis
++ y=x.copy()
++ for ms,k in [(1.38,.21),(3.7,-.16),(8.84,.14),(11.5,.087),(17.16,.078),(26.5,.043)]:
++  d=int(sr*ms*.001)
++  y[d:]+=k*x[:-d]
++ tau=np.arange(int(.17*sr))/sr
++ ir=norm(filt(rng.normal(size=len(tau)),350,3600))*np.exp(-tau/.028)
++ y+=fftconvolve(x,ir*0.0055)[:len(x)]
++ return filt(y,66,12300)
++def valve(seconds,up):
++ t=np.arange(round(sr*seconds))/sr
++ x=np.zeros_like(t)
++ # Offset the two valve pairs slightly. The start has more pressure and a brighter spectrum.
++ for i in (0,1):
++  start=.009+i*min(.052,seconds*.07)
++  end=seconds-min(.117,seconds*.22)-i*min(.039,seconds*.05)
++  u=t-start; z=np.clip(u/(end-start),0,1)
++  crack=ramp(u,.003)*np.exp(-np.maximum(u,0)/.045)
++  gate=ramp(u,min(.029,seconds*.065))*ramp(end-t,min(seconds*.17,.24))
++  jitter=.036*flutter(t,41)+.018*flutter(t,143)+.061*flutter(t,7)
++  if up:
++   # An enclosed feed line, audible for longer as the pressure equalizes.
++   env=gate*(.90-.49*z**1.5+jitter+.14*np.sin(pi*z)+.075*np.sin(13*z))
++   buzz=phase((625+93*i+220*z+9*flutter(t,19)))
++   flow=.38*noise(t,225,855)+.43*noise(t,530,1490)+.32*noise(t,1490,3100)
++   flow+=.23*noise(t,3000,6100)*(1-.6*z)+.061*np.sin(buzz)+.048*np.sin(2.03*buzz)
++   flow+=.27*noise(t,825+i*105,973+i*105)+.1*np.sin(buzz*1.49)+.14*noise(t,130,265)
++   x+=env*flow+.22*crack*noise(t,2450,6600)
++  else:
++   # Two exhaust ports: dense initial jet, hollow resonance, softer low tail.
++   env=gate*(.78*np.exp(-1.78*z)+.20*(1-z**4)+jitter*.62)
++   bright=.57*noise(t,3480,8880)+.235*noise(t,6100,11500)+.24*noise(t,3700+i*400,5200+i*400)
++   low=.29*noise(t,300,1370)+.43*noise(t,1340,3590)+.16*noise(t,1650,1990)
++   x+=env*(bright*(1-.63*z)+low)+.38*crack*noise(t,2600,10400)
++   x+=.10*gate*(1-z)*noise(t,142,410)
++  x+=click(t,start-.004,.36 if i==0 else .19)+click(t,end-.045,.24 if up else .14)
++ return body(x)*(.060 if up else .090)
++def compressor():
++ # Two separate, slightly detuned reciprocating 12 V motor/pump assemblies, trunk filtered.
++ t=np.arange(round(sr*6.4))/sr
++ x=np.zeros_like(t)
++ for i,(start,stop,rev) in enumerate([(.046,5.86,54.3),(.278,5.89,55.9)]):
++  u=t-start;v=np.maximum(u,0); off=np.maximum(t-stop,0)
++  run=ramp(u,.035)*np.exp(-off/.062)
++  speed=rev*(1-.76*np.exp(-v/.040)+.045*np.exp(-v/.65)-.035*v/6+.003*flutter(t,10)+.0017*flutter(t,38))*np.exp(-off/.19)
++  p=phase(speed)
++  motor=sum(a*np.sin(k*p+ph) for k,a,ph in [(1,.16,0),(2,.42,.2),(3,.19,.8),(4,.14,.4),(5,.08,1),(6,.073,.8),(8,.053,2),(12,.058,2),(18,.026,1.3)])
++  pulse=(.5+.5*np.cos(p+.3))**12
++  intake=(.5+.5*np.cos(p-2.4))**5
++  motor+=.36*norm(filt(pulse,190,640))+.28*norm(filt(pulse,570,1330))+.16*norm(filt(intake,90,320))
++  motor+=noise(t,500,2300)*(.12+.67*pulse)+noise(t,560,845)*.105
++  motor+=noise(t,168,485)*(.22+.24*intake)+.12*noise(t,2000,4450)*intake
++  motor+=.15*np.sin(phase(speed*16+.55*flutter(t,30)))*(.8+.35*np.sin(p))
++  x+=run*motor*(.94+.047*flutter(t,6)+.08*np.sin(2*p))
++  x+=click(t,start-.025,.83)+click(t,stop,.67)
++ x+=.60*ramp(t-5.916,.008)*np.exp(-np.maximum(t-5.916,0)/.057)*noise(t,950,5050)
++ return body(x)*.035
++def save(name,x):
++ x=.79*np.tanh(x/.79)
++ x*=ramp(np.arange(len(x))[::-1]/sr,.019)
++ assert np.max(abs(x))<.85 and np.all(np.isfinite(x))
++ for prefix,gain in [('',1),('soft_',.50)]:
++  wavfile.write(out/(prefix+name+'.wav'),sr,np.round(32767*x*gain).astype('<i2'))
++ if name in ['up_2500','down_2500','compressor']:
++  print(name, 'dBFS RMS/peak',20*np.log10([np.std(x),np.max(abs(x))]))
++for ms in durations:
++ for k in ['up','down']:
++  save(k+'_'+str(ms),valve(ms/1000,k=='up'))
++save('compressor',compressor())
++
++# Match the 0.3.2 gain change after quantization, then join rise and pump
++# into one WAV. VISE replaces a playing clip on a second playback call.
++for prefix in ('','soft_'):
++ path=out/(prefix+'compressor.wav')
++ _,pump=wavfile.read(path)
++ pump=pump.astype(np.int32)*2
++ assert np.max(np.abs(pump))<32768
++ pump=pump.astype('<i2')
++ wavfile.write(path,sr,pump)
++ for ms in durations:
++  _,rise=wavfile.read(out/(prefix+'up_'+str(ms)+'.wav'))
++  combined=np.concatenate([rise,np.zeros(round(sr*.45),dtype='<i2'),pump])
++  wavfile.write(out/(prefix+'fill_'+str(ms)+'.wav'),sr,combined)
+diff --git a/airridefx/test.lua b/airridefx/test.lua
+new file mode 100644
+index 0000000..40b3296
+--- /dev/null
++++ b/airridefx/test.lua
+@@ -0,0 +1,76 @@
++-- Run from the project root with Lua 5.3+ (no game or VISE required).
++local mod = dofile("airridefx/vi_stance_airridefx.luau")
++bit32 = bit32 or {band = function(x,y) return x & y end}
++local keys, calls, sounds = {}, {}, {}
++local blocked = false
++local api = {
++    input = {is_down = function(key) return keys[key] == true end},
++    native = {
++        call = function(_,sig) return sig == "->h" and 1 or 2 end,
++        handle_valid = function(value) return value > 0 end
++    },
++    audio = {play = function(path) table.insert(sounds,path) return true end},
++    log = function(line) assert(not line:find("disabled"),line) end
++}
++local fx = mod.new(api, function(command) table.insert(calls,command) end,
++    function() return blocked end)
++local air = {rigid=false, capture=0, transition=false, mask=7, duration=3000,
++    progress=0, active=2, presets={{-60,0,0,-75},{0,0,0,0},{25,0,0,25}}}
++local car = {online=true, selected=true, loaded=true, bike=false, generation="A",
++    values={0,0,0,100,100,0}, air=air}
++local now = 0
++local function step(dt,visible)
++    now = now + dt
++    fx.tick(car,now,visible or false)
++end
++local function tap(key,dt,visible)
++    step(0.5)
++    keys[key] = true
++    step(0.02,visible)
++    keys[key] = false
++    step(dt,visible)
++end
++step(0)
++tap(164,0.12)
++assert(calls[1]=="air_apply_1")
++air.active=1
++air.transition=true
++air.progress=100
++car.values[1]=-4
++step(0.1)
++assert(sounds[1]=="airridefx/down_2750.wav")
++air.transition=false
++car.values[1],car.values[6]=-60,-75
++step(2.7)
++tap(164,0.1)
++assert(calls[2]=="air_apply_2")
++air.active=2
++air.transition=true
++car.values[1]=-50
++step(0.1)
++assert(sounds[2]=="airridefx/fill_2750.wav")
++air.transition=false
++car.values[1],car.values[6]=0,0
++step(0.1)
++tap(165,0.1)
++assert(calls[3]=="air_apply_3")
++air.active=3
++car.values[1],car.values[6]=25,25
++tap(164,0.08)
++assert(calls[4]=="air_apply_2")
++tap(165,0.32)
++tap(165,0.1,true)
++air.mask=3
++tap(165,0.1)
++air.mask=7
++blocked=true
++tap(164,0.1)
++blocked=false
++keys[17]=true
++tap(165,0.1)
++keys[17]=false
++car.bike=true
++tap(164,0.1)
++assert(#calls==4)
++assert(#sounds==2)
++print("PASS: preset requests, tap guards, drop and rise with refill")
+diff --git a/airridefx/vi_stance_airridefx.luau b/airridefx/vi_stance_airridefx.luau
+new file mode 100644
+index 0000000..186e229
+--- /dev/null
++++ b/airridefx/vi_stance_airridefx.luau
+@@ -0,0 +1,273 @@
++-- Loaded only when the optional AirRideFX pack is installed.
++-- Use the caller's VISE context and a narrow preset command callback.
++local function new(vise, enqueue, busy)
++    -- AirRideFX 0.3.3 | car Airfit observer. No writes to car or preset data.
++    local fx = {
++        compressor = 2, level = 1, ready = -100, tail = -100,
++        modes = {"After drop", "After rise", "Off"}, levels = {"Normal", "Quiet", "Off"},
++        lengths = {250,500,750,1000,1250,1500,1750,2000,2250,2500,2750,3000,
++                   3250,3500,3750,4000,4500,5000,5500,6000,7000,8000,9000,10000}
++    }
++    -- The optional companion uses a separate script store. Ignore delayed
++    -- replies after the user changes a setting. Never block on a reply.
++    local bus = vise.events
++    if bus and bus.on and bus.emit then
++        local ok = pcall(bus.on, "airridefx.v031.reply", function(cfg)
++            if fx.edited or type(cfg) ~= "table" then return end
++            if fx.modes[cfg.compressor] and fx.levels[cfg.level] then
++                fx.compressor, fx.level, fx.received = cfg.compressor, cfg.level, true
++            end
++        end)
++        if ok then fx.askAt, fx.attempts = 0, 0 end
++    end
++
++    local function fxPlay(name)
++        if fx.level == 3 then return false end
++        local file = "airridefx/" .. (fx.level == 2 and "soft_" or "") .. name .. ".wav"
++        if not vise.audio or not vise.audio.play then
++            if not fx.missing then vise.log("[AirRideFX] VISE audio unavailable") end
++            fx.missing = true
++            return false
++        end
++        local ok, result = pcall(vise.audio.play, file)
++        vise.log("[AirRideFX] " .. file .. ((ok and result) and " started" or " unavailable"))
++        return ok and result
++    end
++    local function fxValve(direction, ms, now)
++        local best = fx.lengths[1]
++        for _, length in ipairs(fx.lengths) do
++            if math.abs(ms-length) < math.abs(ms-best) then best = length end
++        end
++        -- The paired clip is one asynchronous call. No second timer, completion
++        -- check, or cooldown can suppress the refill on an ordinary rise.
++        if direction == "fill" then
++            if fxPlay("fill_" .. tostring(best)) then
++                fx.tail = now + best / 1000
++                fx.status = "Rise + refill started"
++                return true
++            end
++            fx.status = "Missing refill audio. Check scripts/airridefx."
++            direction = "up"
++        end
++        if fxPlay(direction .. "_" .. tostring(best)) then
++            fx.tail = now + best / 1000
++        end
++    end
++    local function fxSettings(now)
++        if fx.save then
++            fx.edited, fx.save = true, false
++            local sent, listeners = false, 0
++            if bus and bus.emit then
++                sent, listeners = pcall(bus.emit, "airridefx.v031.set",
++                    {level = fx.level, compressor = fx.compressor})
++            end
++            if not sent or listeners == 0 then vise.log("[AirRideFX] preferences session only") end
++        elseif fx.askAt and not fx.received and not fx.edited and fx.attempts < 5 and now >= fx.askAt then
++            fx.askAt, fx.attempts = now + 1, fx.attempts + 1
++            pcall(bus.emit, "airridefx.v031.get")
++        end
++        local preview = fx.preview
++        if preview then
++            fx.preview, fx.due = nil, nil
++            if preview == "compressor" then fxPlay(preview)
++            else fxValve(preview, 2750, now) end
++        end
++    end
++
++    local function fxObserve(s, now)
++        fxSettings(now)
++        -- Ignore isolated reads during backend writes. Drop stale queued sounds.
++        if not s then return end
++        if not s.online or not s.selected or not s.loaded or s.bike or s.air.rigid or fx.level == 3 then
++            fx.prev, fx.watch, fx.due = nil, nil, nil
++            return
++        end
++        local a = s.air
++        local cur = {id = s.generation, f = s.values[1], r = s.values[6], moving = a.transition,
++                     progress = a.progress, time = now}
++        local prev = fx.prev
++        fx.prev = cur
++        if not prev or prev.id ~= cur.id or now - prev.time > 0.80 then
++            fx.watch, fx.due = nil, nil
++            return
++        end
++        -- New requests can replace an active transition without an idle frame.
++        if cur.moving and (not prev.moving or cur.progress + 25 < prev.progress) then
++            fx.due = nil
++            fx.watch = {f = prev.f, r = prev.r, duration = a.duration}
++        end
++        local w = fx.watch
++        if w then
++            local df, dr = cur.f - w.f, cur.r - w.r
++            local change = math.abs(df) >= math.abs(dr) and df or dr
++            if not w.direction and math.abs(change) >= 3 then
++                w.direction = change < 0 and "down" or "up"
++                -- A short preset can reach its last frame before the first 3 mm.
++                local remaining = cur.moving and (1 - cur.progress/1000) or 0
++                local pair = w.direction == "up" and fx.compressor == 2
++                w.paired = fxValve(pair and "fill" or w.direction, w.duration * remaining, now)
++                if not pair then fx.status = nil end
++            end
++            if not cur.moving then
++                fx.watch = nil
++                local wanted = (fx.compressor == 1 and w.direction == "down" and change < 0)
++                    or (fx.compressor == 2 and w.direction == "up" and change > 0)
++                -- Ignore edits/cancellations far from the endpoint. If available,
++                -- check a known destination as well for very short transitions.
++                local target = a.presets and a.presets[a.active]
++                local atTarget = target and target[1] == cur.f and target[4] == cur.r
++                local ended = prev.progress >= 900 or cur.progress >= 1000 or atTarget
++                if not w.paired and wanted and ended and math.abs(change) >= 8 and now >= fx.ready then
++                    fx.due = {time = math.max(now + 0.55, fx.tail + 0.10), f = cur.f, r = cur.r}
++                end
++            end
++        end
++        local due = fx.due
++        if due then
++            if cur.moving or cur.f ~= due.f or cur.r ~= due.r or now > due.time + 0.75 then
++                fx.due = nil
++            elseif now >= due.time then
++                fx.due = nil
++                if fxPlay("compressor") then fx.ready = now + 10 end
++            end
++        end
++    end
++    local function airridefx_update(sample, now)
++        if fx.disabled then return end
++        local ok, err = pcall(fxObserve, sample, now)
++        if not ok then
++            fx.disabled = true
++            pcall(vise.log, "[AirRideFX] disabled for this session: " .. tostring(err))
++        end
++    end
++    -- F6 buttons operate locally. Never pass these commands to the stance backend.
++    local function fxAction(command)
++        if command == "fx_level" then
++            fx.level = fx.level % 3 + 1
++            fx.edited, fx.save, fx.due = true, true, nil
++        elseif command == "fx_pump" then
++            fx.status = nil
++            fx.compressor = fx.compressor % 3 + 1
++            fx.edited, fx.save, fx.due = true, true, nil
++        elseif command == "fx_down" then fx.preview = "down"
++        elseif command == "fx_up" then fx.preview = fx.compressor == 2 and "fill" or "up"
++        elseif command == "fx_demo" then fx.preview = "compressor"
++        end
++    end
++    -- End AirRideFX
++
++    -- One tap sends the same command as Apply. Guard against modifier chords,
++    -- hot-reloads with the key held, other vehicles, and changing selection.
++    local alt = {held = true, blockUntil = -10, status = ""}
++    local function altChord()
++        -- Keep WASD available for driving. Ignore shortcuts and the radio wheel.
++        for _, key in ipairs({9,13,16,17,27,32,81,79,1,2,4,5,6}) do
++            if vise.input.is_down(key) then return true end
++        end
++        for key = 0x70, 0x7B do if vise.input.is_down(key) then return true end end
++        for key = 0x30, 0x5A do
++            if key ~= 65 and key ~= 68 and key ~= 83 and key ~= 87 and vise.input.is_down(key) then return true end
++        end
++        return false
++    end
++    local function seated()
++        local ped = vise.native.call("PLAYER::PLAYER_PED_ID", "->h")
++        if not ped or not vise.native.handle_valid(ped) then return false end
++        local vehicle = vise.native.call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
++        return vehicle ~= nil and vise.native.handle_valid(vehicle)
++    end
++    local function altTick(s, now, visible)
++        local left, right = vise.input.is_down(0xA4), vise.input.is_down(0xA5)
++        local down = left or right
++        local pressed = down and not alt.held
++        local released = alt.held and not down
++        alt.held = down
++        if not down and not released then return end
++        if (left and right) or not s or not s.online or visible or s.input_locked or
++            not s.selected or not s.loaded or s.bike or s.air.rigid or s.air.capture > 0 or
++            s.air.transition or now < alt.blockUntil or altChord() then
++            alt.tap = nil
++            return
++        end
++        if pressed then alt.tap = {time=now, car=s.generation, right=right} end
++        local tap = alt.tap
++        if not tap then return end
++        -- Cancel a chord or a crossover even when both events share a frame.
++        -- Keep the right tap shorter than a 220 ms TrueKeys hold.
++        local maxTime = tap.right and 0.18 or 0.45
++        if (down and tap.right ~= right) or now-tap.time > maxTime or tap.car ~= s.generation then
++            alt.tap = nil
++            return
++        end
++        if not released then return end
++        alt.tap = nil
++        if busy() then return end
++        local a = s.air
++        local function distance(p)
++            return math.abs(p[1]-s.values[1])+math.abs(p[4]-s.values[6])
++        end
++        local go
++        if tap.right then
++            if bit32.band(a.mask,4) == 0 then
++                alt.status = "Save Preset 3 on this car first."
++                return
++            end
++            go = 3
++        else
++            if bit32.band(a.mask,3) ~= 3 then
++                alt.status = "Left Alt needs saved presets 1 and 2"
++                return
++            end
++            local p1, p2 = a.presets[1], a.presets[2]
++            if p1[1]==p2[1] and p1[4]==p2[4] then
++                alt.status = "Left Alt: both heights are the same"
++                return
++            end
++            -- From the third position, return to ride height before lowering.
++            local atThird = bit32.band(a.mask,4) ~= 0 and a.active==3 and distance(a.presets[3])==0
++            if atThird and distance(p2)>0 then go=2
++            elseif distance(p1)==distance(p2) then go=a.active==1 and 2 or 1
++            else go=distance(p1)<distance(p2) and 2 or 1 end
++        end
++        if not seated() then return end
++        enqueue("air_apply_"..go)
++        alt.blockUntil = now+0.35
++        alt.status = (tap.right and "Right" or "Left").." Alt requested preset "..go
++    end
++    local function pollAlt(s, now, visible)
++        if alt.failed then return end
++        local ok,reason=pcall(altTick,s,now,visible)
++        if not ok then
++            alt.failed=true
++            alt.status="Alt keys unavailable. Check the VISE log."
++            pcall(vise.log,"[AirRideFX] Alt keys: "..tostring(reason))
++        end
++    end
++
++    local function draw(panel, airButton, state)
++        panel.separator()
++        panel.text("AIRRIDEFX  0.3.3   /   All cars")
++        airButton("Sound: " .. fx.levels[fx.level], "fx_level"); panel.same_line()
++        airButton("Compressor: " .. fx.modes[fx.compressor], "fx_pump")
++        airButton("Test drop", "fx_down"); panel.same_line()
++        airButton(fx.compressor == 2 and "Rise + pump" or "Test rise", "fx_up"); panel.same_line()
++        airButton("Test pump", "fx_demo")
++        if state.bike then panel.text("Preview only on bikes.")
++        elseif fx.level == 3 then panel.text("Turn sound on to preview.")
++        else
++            panel.text("F6 closed: Left Alt 1/2 | Right Alt 3")
++            if alt.status ~= "" then panel.text(alt.status) end
++            if fx.status then panel.text(fx.status) end
++        end
++    end
++    return {
++        actions = {"fx_level", "fx_pump", "fx_down", "fx_up", "fx_demo"},
++        action = fxAction,
++        tick = function(sample, now, visible)
++            airridefx_update(sample, now)
++            pollAlt(sample, now, visible)
++        end,
++        draw = draw,
++    }
++end
++return {new = new}
+diff --git a/docs/airfit.md b/docs/airfit.md
+index 344d2d3..f206b74 100644
+--- a/docs/airfit.md
++++ b/docs/airfit.md
+@@ -27,7 +27,7 @@ the mode and all slots. Switch back to Airfit before downgrading.
+ Airfit and mouse UI clicks were validated in game by the maintainer. CPU suites
+ and the official Luau integration fixture pass. The final Ctrl/F6 camera fix
+ has offline regression coverage; its live confirmation remains pending in this
+-alpha release. Transitions are deliberately silent; no audio event is used.
++alpha release. Transitions are silent by default.
+ 
+ ## Presets
+ 
+@@ -130,8 +130,8 @@ replacement. Switching/animating presets does not write files every frame.
+ **Delete profile** also deletes that car's Airfit presets/settings, after the
+ existing confirmation; global key bindings are preserved.
+ 
+-No sound controls, placeholder sound or extracted game audio are included, and
+-no audio native event is called.
++The optional [AirRideFX pack](../airridefx/README.md) uses synthesized WAVs
++and VISE playback. It keeps audio preferences outside the UI command file.
+ 
+ ## Physics wake during transitions (v0.8.3-alpha.1)
+ 
+diff --git a/ui/vi_stance.luau b/ui/vi_stance.luau
+index 5c8d0d8..1003c43 100644
+--- a/ui/vi_stance.luau
++++ b/ui/vi_stance.luau
+@@ -385,6 +385,45 @@ local function lookupName(model)
+     local text = textAt(data,0,n)
+     if text ~= "" and text ~= "NULL" then return text end
+ end
++-- Optional companion. Default installs have no extra actions or Alt shortcuts.
++local rideFX
++do
++    local found, module = pcall(require, "vi_stance_airridefx")
++    if found and type(module) == "table" and type(module.new) == "function" then
++        local ok, instance = pcall(module.new, vise, function(command)
++            if command == "air_apply_1" or command == "air_apply_2" or command == "air_apply_3" then
++                enqueue(command)
++            end
++        end, function() return #pending >= 32 or pendingEdits() end)
++        if ok and type(instance) == "table" and type(instance.actions) == "table"
++            and type(instance.action) == "function" and type(instance.draw) == "function"
++            and type(instance.tick) == "function" then
++            rideFX = instance
++            for _, action in ipairs(rideFX.actions) do table.insert(airfitActions, action) end
++            selectable = #rows + #actions + #airActions
++        else
++            vise.log("VI-Stance: could not load AirRideFX")
++        end
++    end
++end
++
++local function rideCall(method, ...)
++    if not rideFX then return end
++    local ok, err = pcall(rideFX[method], ...)
++    if not ok then
++        for _ = 1, #rideFX.actions do table.remove(airfitActions) end
++        rideFX = nil
++        selectable = #rows + #actions + #airActions
++        selected = math.min(selected, selectable)
++        vise.log("VI-Stance: disabled AirRideFX: " .. tostring(err))
++    end
++end
++
++local function airAction(command)
++    if string.sub(command, 1, 3) == "fx_" then rideCall("action", command)
++    else enqueue(command) end
++end
++
+ local retryNameAt = 0
+ vise.on_tick(function(dt)
+     clock += math.clamp(dt or 0, 0, 1)
+@@ -435,6 +474,7 @@ vise.on_tick(function(dt)
+     else
+         state.online = false
+     end
++    if rideFX then rideCall("tick", latest, clock, visible) end
+     if visible and reportedVisible == nil then lastRenderAt = clock end
+     if visible and clock - lastRenderAt > 0.75 then
+         visible = false
+@@ -464,7 +504,7 @@ vise.on_tick(function(dt)
+             if vise.input.just_pressed("ENTER") or vise.input.pad_just_pressed("A") then
+                 if selected <= #rows then enqueue(rows[selected].key .. "_reset")
+                 elseif selected <= #rows + #actions then action(selected - #rows)
+-                else enqueue(airActions[selected - #rows - #actions]) end
++                else airAction(airActions[selected - #rows - #actions]) end
+             end
+             if vise.input.is_down("CTRL") and vise.input.just_pressed("S") then enqueue("save") end
+         end
+@@ -560,7 +600,7 @@ local function airSelected(command)
+ end
+ local function airButton(label, command)
+     if airSelected(command) then label = "> " .. label end
+-    if panel.button(label .. "##" .. command) then enqueue(command) end
++    if panel.button(label .. "##" .. command) then airAction(command) end
+ end
+ local function drawPresets()
+     local air = state.air
+@@ -602,6 +642,7 @@ local function drawSuspensionMode()
+     airButton((air.order == 0 and "[x] " or "[ ] ") .. (state.bike and "Both wheels" or "All four"), "air_order_all")
+     panel.text(string.format("Total transition time: %.2f s", air.duration / 1000))
+     airButton("Duration -", "air_faster"); panel.same_line(); airButton("Duration +", "air_slower")
++    if rideFX then rideCall("draw", panel, airButton, state) end
+     if air.transition then panel.text(string.format("Transition: %d%%", math.floor(air.progress / 10)))
+     elseif air.manual and air.automatic then panel.text("Manual override until the next movement / engine state change.") end
+ end

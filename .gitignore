@@ -1,0 +1,8 @@
+*.ini
+*.log
+__pycache__/
+*.zip
+generated/
+scripts/.data/
+plugins/vi-stance/profiles/
+plugins/vi-stance/airlift/
