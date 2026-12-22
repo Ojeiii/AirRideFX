@@ -1,4 +1,4 @@
-"""Validate the AirRideFX 0.3.3 install tree with the Python standard library."""
+"""Validate the AirRideFX 0.4.0 install tree with the Python standard library."""
 from pathlib import Path
 import re
 import wave

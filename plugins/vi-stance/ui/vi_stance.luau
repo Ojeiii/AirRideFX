@@ -403,7 +403,7 @@ local function lookupName(model)
     local text = textAt(data,0,n)
     if text ~= "" and text ~= "NULL" then return text end
 end
--- AirRideFX 0.3.3 | car Airfit observer. No writes to car or preset data.
+-- AirRideFX 0.4.0 | car Airfit observer. No writes to car or preset data.
 local fx = {
     compressor = 2, level = 1, ready = -100, tail = -100,
     modes = {"After drop", "After rise", "Off"}, levels = {"Normal", "Quiet", "Off"},
@@ -423,19 +423,119 @@ if bus and bus.on and bus.emit then
     if ok then fx.askAt, fx.attempts = 0, 0 end
 end
 
-local function fxPlay(name)
-    if fx.level == 3 then return false end
-    local file = "airridefx/" .. (fx.level == 2 and "soft_" or "") .. name .. ".wav"
-    if not vise.audio or not vise.audio.play then
-        if not fx.missing then vise.log("[AirRideFX] VISE audio unavailable") end
-        fx.missing = true
-        return false
-    end
-    local ok, result = pcall(vise.audio.play, file)
-    vise.log("[AirRideFX] " .. file .. ((ok and result) and " started" or " unavailable"))
-    return ok and result
+-- Anchor the listener to the final camera, including scripted camera cuts.
+-- The UI snapshot has a selection generation and model but no native handle.
+-- Resolve the same current/last car as VI-Stance, then pin it for this clip.
+local reach = {near = 4, far = 32, volume = 1}
+local function spatialAvailable()
+    local a = vise.audio
+    return a and a.play_at and a.listener and a.move and a.stop
 end
-local function fxValve(direction, ms, now)
+
+local function stopVoice()
+    local id = fx.voice
+    fx.voice = nil
+    if id then
+        if vise.audio then pcall(vise.audio.stop, id) end
+        fx.location, fx.status = nil, nil
+    end
+end
+
+local function validNumber(n)
+    return type(n) == "number" and math.abs(n) < math.huge
+end
+
+local function locate(car, model)
+    local n = vise.native
+    if not car then
+        local ped = n.call("PLAYER::PLAYER_PED_ID", "->h")
+        if not ped or not n.handle_valid(ped) then return end
+        car = n.call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
+        if not car or not n.handle_valid(car) then
+            car = n.call("PLAYER::GET_PLAYERS_LAST_VEHICLE", "->h")
+        end
+        if not car or not n.handle_valid(car) then return end
+    end
+    if not n.call("ENTITY::DOES_ENTITY_EXIST", "h->b", car) then return end
+    if model then
+        local hash = n.call("ENTITY::GET_ENTITY_MODEL", "h->u64", car)
+        if type(hash) ~= "string" or string.lower(hash):gsub("^0x", "") ~= string.lower(model) then return end
+    end
+    local x,y,z = n.call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", car, false)
+    local cx,cy,cz = n.call("CAMERA::GET_FINAL_RENDERED_CAM_COORD", "->v3")
+    if not (validNumber(x) and validNumber(y) and validNumber(z)
+        and validNumber(cx) and validNumber(cy) and validNumber(cz)) then return end
+    if spatialAvailable() then
+        local _,_,yaw = n.call("CAMERA::GET_FINAL_RENDERED_CAM_ROT", "i32->v3", 2)
+        if not validNumber(yaw) then return end
+        vise.audio.listener(cx, cy, cz, yaw)
+    end
+    return car, x,y,z, (x-cx)^2 + (y-cy)^2 + (z-cz)^2
+end
+
+local function trackVoice(s)
+    if not fx.voice then return end
+    if fx.level == 3 or (s and (not s.online or not s.selected or not s.loaded
+        or s.bike or s.air.rigid or s.generation ~= fx.voiceGeneration)) then
+        stopVoice()
+        return
+    end
+    local ok, car, x,y,z = pcall(locate, fx.car)
+    if ok and car and spatialAvailable() then
+        local moved, playing = pcall(vise.audio.move, fx.voice, x,y,z)
+        if moved and playing then return end
+        if moved and playing == false then
+            fx.voice, fx.location, fx.status = nil, nil, nil
+            return
+        end
+    end
+    stopVoice()
+    fx.location = "3D paused: lost car or camera"
+end
+
+-- A nil result means deliberately silent. A false result means a clip
+-- failed to load and the separate valve/pump fallback may be tried.
+local function fxPlay(name, preview)
+    if fx.level == 3 then return end
+    stopVoice()
+    local a = vise.audio
+    local quiet = fx.level == 2
+    local spatial = spatialAvailable()
+    local ok, car, x,y,z, distance2
+    if not preview then
+        ok, car, x,y,z, distance2 = pcall(locate, fx.car, fx.model)
+        if not ok or not car then
+            fx.location = "Waiting for car or camera"
+            return
+        end
+        fx.car = car
+        if not spatial then
+            -- Older Luau can only choose a WAV at the start of each clip.
+            fx.location = "Distance only (VISE 0.5+ for 3D)"
+            if distance2 >= 20^2 then return end
+            quiet = quiet or distance2 > 8^2
+        end
+    end
+    local file = "airridefx/" .. (quiet and "soft_" or "") .. name .. ".wav"
+    local result
+    if not preview and spatial then
+        -- Start even outside the audible radius so an approaching vehicle
+        -- enters mid-clip. Never switch to centred playback on a 3D error.
+        ok, result = pcall(a.play_at, file, x,y,z, reach)
+        if ok and type(result) == "number" and result > 0 then
+            fx.voice, fx.voiceGeneration = result, fx.prev.id
+            fx.location = "3D: following vehicle"
+            return true
+        end
+        fx.location = "3D unavailable: check VISE audio"
+    elseif a and a.play then
+        ok, result = pcall(a.play, file)
+        if ok and result then return true end
+    end
+    vise.log("[AirRideFX] Could not play " .. file)
+    return false
+end
+local function fxValve(direction, ms, now, preview)
     local best = fx.lengths[1]
     for _, length in ipairs(fx.lengths) do
         if math.abs(ms-length) < math.abs(ms-best) then best = length end
@@ -443,15 +543,17 @@ local function fxValve(direction, ms, now)
     -- The paired clip is one asynchronous call. No second timer, completion
     -- check, or cooldown can suppress the refill on an ordinary rise.
     if direction == "fill" then
-        if fxPlay("fill_" .. tostring(best)) then
+        local started = fxPlay("fill_" .. tostring(best), preview)
+        if started == nil then fx.status = nil return true end
+        if started then
             fx.tail = now + best / 1000
             fx.status = "Rise + refill started"
             return true
         end
-        fx.status = "Missing refill audio. Check scripts/airridefx."
+        fx.status = "Refill unavailable. Trying rise only."
         direction = "up"
     end
-    if fxPlay(direction .. "_" .. tostring(best)) then
+    if fxPlay(direction .. "_" .. tostring(best), preview) then
         fx.tail = now + best / 1000
     end
 end
@@ -471,17 +573,18 @@ local function fxSettings(now)
     local preview = fx.preview
     if preview then
         fx.preview, fx.due = nil, nil
-        if preview == "compressor" then fxPlay(preview)
-        else fxValve(preview, 2750, now) end
+        if preview == "compressor" then fxPlay(preview, true)
+        else fxValve(preview, 2750, now, true) end
     end
 end
 
 local function fxObserve(s, now)
     fxSettings(now)
+    trackVoice(s)
     -- Ignore isolated reads during backend writes. Drop stale queued sounds.
     if not s then return end
     if not s.online or not s.selected or not s.loaded or s.bike or s.air.rigid or fx.level == 3 then
-        fx.prev, fx.watch, fx.due = nil, nil, nil
+        fx.prev, fx.watch, fx.due, fx.car, fx.location, fx.status = nil, nil, nil, nil, nil, nil
         return
     end
     local a = s.air
@@ -490,7 +593,8 @@ local function fxObserve(s, now)
     local prev = fx.prev
     fx.prev = cur
     if not prev or prev.id ~= cur.id or now - prev.time > 0.80 then
-        fx.watch, fx.due = nil, nil
+        stopVoice()
+        fx.watch, fx.due, fx.car, fx.location, fx.status = nil, nil, nil, nil, nil
         return
     end
     -- New requests can replace an active transition without an idle frame.
@@ -507,6 +611,7 @@ local function fxObserve(s, now)
             -- A short preset can reach its last frame before the first 3 mm.
             local remaining = cur.moving and (1 - cur.progress/1000) or 0
             local pair = w.direction == "up" and fx.compressor == 2
+            fx.car, fx.model = nil, s.model
             w.paired = fxValve(pair and "fill" or w.direction, w.duration * remaining, now)
             if not pair then fx.status = nil end
         end
@@ -519,7 +624,7 @@ local function fxObserve(s, now)
             local target = a.presets and a.presets[a.active]
             local atTarget = target and target[1] == cur.f and target[4] == cur.r
             local ended = prev.progress >= 900 or cur.progress >= 1000 or atTarget
-            if not w.paired and wanted and ended and math.abs(change) >= 8 and now >= fx.ready then
+            if fx.car and not w.paired and wanted and ended and math.abs(change) >= 8 and now >= fx.ready then
                 fx.due = {time = math.max(now + 0.55, fx.tail + 0.10), f = cur.f, r = cur.r}
             end
         end
@@ -538,6 +643,7 @@ local function airridefx_update(sample, now)
     if fx.disabled then return end
     local ok, err = pcall(fxObserve, sample, now)
     if not ok then
+        stopVoice()
         fx.disabled = true
         pcall(vise.log, "[AirRideFX] disabled for this session: " .. tostring(err))
     end
@@ -866,7 +972,7 @@ local function drawSuspensionMode()
     panel.text(string.format("Total transition time: %.2f s", air.duration / 1000))
     airButton("Duration -", "air_faster"); panel.same_line(); airButton("Duration +", "air_slower")
     panel.separator()
-    panel.text("AIRRIDEFX  0.3.3   /   All cars")
+    panel.text("AIRRIDEFX  0.4.0   /   All cars")
     airButton("Sound: " .. fx.levels[fx.level], "fx_level"); panel.same_line()
     airButton("Compressor: " .. fx.modes[fx.compressor], "fx_pump")
     airButton("Test drop", "fx_down"); panel.same_line()
@@ -877,6 +983,8 @@ local function drawSuspensionMode()
     else
         panel.text("F6 closed: Left Alt 1/2 | Right Alt 3")
         if alt.status ~= "" then panel.text(alt.status) end
+        panel.text(fx.location or (spatialAvailable() and "3D: camera listener" or "Distance only (VISE 0.5+ for 3D)"))
+        panel.text("Test buttons play centred audio.")
         if fx.status then panel.text(fx.status) end
     end
     if air.transition then panel.text(string.format("Transition: %d%%", math.floor(air.progress / 10)))
