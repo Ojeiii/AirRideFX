@@ -1,6 +1,6 @@
 # AirRideFX 0.3.3
 
-AirRideFX adds valve sounds, compressor refill audio and keyboard shortcuts to [VI-Stance](https://github.com/embrayage/VI-Stance) Airfit presets. It follows the suspension movement of the car selected by VI-Stance. Sounds are synthesized. No game files, save data or personal keybinding profiles are included.
+AirRideFX adds valve sounds, compressor refill audio and keyboard shortcuts to [VI-Stance](https://github.com/embrayage/VI-Stance) Airfit presets. It follows the suspension movement of the car selected by VI-Stance. Sounds are synthesized. No game files, save data or personal keybinding profiles are included. I wanted this to reflect the aftermarket car scene and adding some immersion to modified cars on air suspension. The VI-Stance mod can adjust any car's ride height so this mod will work accordingly.
 
 ## Install on Windows
 
