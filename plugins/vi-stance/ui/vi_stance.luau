@@ -306,6 +306,57 @@ if type(stored) == "table" then
     end
 end
 
+-- Guard only saves made through this UI. VI-Stance still owns all disk writes.
+local savePrompt, saveWarning, saveUntil = nil, nil, 0
+local function warnSave(message)
+    savePrompt, saveWarning, saveUntil = nil, message, clock + 3
+    return false
+end
+local function slotKey(slot)
+    return table.concat(state.values, ",") .. "|" .. table.concat(state.air.presets[slot], ",")
+end
+local function checkPrompt()
+    if not visible or not state.online or not state.selected or not state.loaded then
+        savePrompt, saveWarning = nil, nil
+        return
+    end
+    if saveWarning and clock >= saveUntil then saveWarning = nil end
+    local p = savePrompt
+    if p and (clock >= p.untilTime or state.generation ~= p.car or not state.air
+        or state.air.transition or state.air.mask ~= p.mask or slotKey(p.slot) ~= p.key) then
+        savePrompt = nil
+    end
+end
+local function allowSave(command)
+    local slot = tonumber(command:match("^air_save_([123])$") or "")
+    if not slot and command ~= "save" then
+        savePrompt, saveWarning = nil, nil
+        return true
+    end
+    confirmDelete = false
+    if not state.air or state.air.transition or not state.applied then
+        return warnSave("Wait for the car to settle, then save again.")
+    end
+    for _,req in ipairs(pending) do
+        if req.command ~= "ui_open" and req.command ~= "ui_close" then
+            return warnSave("Wait for pending changes, then save again.")
+        end
+    end
+    checkPrompt()
+    saveWarning = nil
+    if slot and bit32.band(state.air.mask,bit32.lshift(1,slot-1)) ~= 0 then
+        if not savePrompt or savePrompt.slot ~= slot then
+            savePrompt = {slot=slot, car=state.generation, key=slotKey(slot),
+                          mask=state.air.mask, started=clock, untilTime=clock+5}
+            return false
+        end
+        -- Ignore accidental double clicks.
+        if clock - savePrompt.started < 0.4 then return false end
+    end
+    savePrompt = nil
+    return true
+end
+
 local function enqueue(command)
     local global = string.sub(command, 1, 9) == "air_bind_" or string.sub(command, 1, 11) == "air_unbind_"
         or command == "shop_on" or command == "shop_off"
@@ -313,6 +364,7 @@ local function enqueue(command)
         localMessage = "Get in a car or on a motorbike first."
         return
     end
+    if not allowSave(command) then return end
     if #pending >= 32 then localMessage = "Waiting for pending changes..." return end
     nextId = math.max(nextId, state.ack) + 1
     table.insert(pending, {id = nextId, session = SESSION, generation = state.generation, command = command})
@@ -363,6 +415,7 @@ do
 end
 
 local function action(index)
+    if index == 4 then savePrompt, saveWarning = nil, nil end
     if index == 4 and not confirmDelete then
         confirmDelete = true
         localMessage = "Press Delete profile again to remove the profile AND Airfit presets."
@@ -403,7 +456,7 @@ local function lookupName(model)
     local text = textAt(data,0,n)
     if text ~= "" and text ~= "NULL" then return text end
 end
--- AirRideFX 0.4.0 | car Airfit observer. No writes to car or preset data.
+-- AirRideFX 0.4.2 | car Airfit observer. No writes to car or preset data.
 local fx = {
     compressor = 2, level = 1, ready = -100, tail = -100,
     modes = {"After drop", "After rise", "Off"}, levels = {"Normal", "Quiet", "Off"},
@@ -436,6 +489,7 @@ local function stopVoice()
     local id = fx.voice
     fx.voice = nil
     if id then
+        fx.clip = nil
         if vise.audio then pcall(vise.audio.stop, id) end
         fx.location, fx.status = nil, nil
     end
@@ -443,6 +497,118 @@ end
 
 local function validNumber(n)
     return type(n) == "number" and math.abs(n) < math.huge
+end
+
+-- VISE plays WAVs in real time, outside the game's mixer. Track only
+-- our own active clip. No native calls are made from render callbacks.
+local function wall(now)
+    if vise.time and vise.time.clock then return vise.time.clock() end
+    return now
+end
+
+local function remember(name, preview, spatial)
+    local kind, digits = name:match("^(%a+)_(%d+)$")
+    local ms = tonumber(digits) or 0
+    local length = ms
+    if kind == "fill" then length = length + 6850
+    elseif kind == "pump" then length = 6400 - ms
+    elseif name == "compressor" then length = 6400 end
+    fx.clip = {kind=kind or name, ms=ms, length=length, start=wall(fx.now),
+               flat=not spatial, preview=preview, id=fx.prev and fx.prev.id}
+end
+
+-- The weapon wheel can slow time while GET_GAME_TIMER keeps moving.
+-- Read the action and the TrueKeys hold independently. Never send input.
+local wheelHash
+if vise.joaat then
+    local ok, hash = pcall(vise.joaat, "INPUT_OPEN_WHEEL_MENU")
+    if ok and type(hash) == "number" then wheelHash = hash end
+end
+local function held(check, key)
+    if not check then return false end
+    local ok, down = pcall(check, key)
+    return ok and down == true
+end
+local function wheelHeld(t)
+    local input = vise.input
+    local tab = input and held(input.is_down, 0x09)
+    local switching = tab and (held(input.is_down,0x12) or held(input.is_down,0xA4)
+        or held(input.is_down,0xA5) or held(input.is_down,0x5B) or held(input.is_down,0x5C))
+    local pad = input and held(input.pad_is_down,"LB")
+    local action = false
+    if wheelHash and vise.native and vise.native.call then
+        local ok, value = pcall(vise.native.call, "PAD::IS_CONTROL_PRESSED",
+            "i32,u32->b", 0, wheelHash)
+        action = ok and value == true
+    end
+    if not (pad or ((action or tab) and not switching)) then
+        fx.wheelSince = nil
+        return false
+    end
+    fx.wheelSince = fx.wheelSince or t
+    -- A quick holster tap should leave a playing compressor alone. Keep
+    -- a pre-existing pause latched when the player switches menus.
+    return fx.paused or t - fx.wheelSince >= 0.12
+end
+local function paused(t)
+    local wheel = wheelHeld(t)
+    local n = vise.native
+    if n and n.call then
+        local ok, flag = pcall(n.call, "MISC::_GET_PAUSE_STATE_FLAGS", "->b")
+        if ok and (flag == true or flag == 1) then return "game pause" end
+        -- The pause screen's visual effect also covers maps that keep
+        -- the game clock running. This query does not change the effect.
+        local seen, blur = pcall(n.call, "GRAPHICS::_IS_ANIMPOSTFX_STACKHASH_PLAYING",
+            "u32->b", 0xF4089660)
+        if seen and blur == true then return "map overlay" end
+    end
+    if wheel then return "wheel hold" end
+    if not n or not n.call then return false end
+    -- Some profiles lack the flag. A timer must have advanced before
+    -- a repeated value can count as a freeze. Ignore transient stalls.
+    local got, ms = pcall(n.call, "MISC::GET_GAME_TIMER", "->i32")
+    if not got or not validNumber(ms) then return false end
+    if ms ~= fx.timer then
+        fx.ticking = fx.timer ~= nil
+        fx.timer, fx.changed = ms, t
+    end
+    if fx.ticking and t - fx.changed >= 0.12 then return "game timer" end
+    return false
+end
+
+local function suspend(t, reason)
+    if fx.paused then fx.pauseReason = reason return end
+    fx.paused, fx.preview = true, nil
+    fx.pauseReason = reason
+    local c = fx.clip
+    if c then
+        c.elapsed = math.max(0,(t-c.start)*1000)
+        if c.elapsed < c.length then
+            if c.flat then
+                -- WinMM does not return an id. Replace the current WAV
+                -- only during the lifetime of our own legacy/preview clip.
+                if vise.audio and vise.audio.play then
+                    pcall(vise.audio.play,"airridefx/silence.wav")
+                end
+                fx.saved = c
+            elseif fx.voice and vise.audio then
+                local ok, stopped = pcall(vise.audio.stop,fx.voice)
+                if ok and stopped then fx.saved = c end
+                if ok then fx.voice = nil end
+            end
+        end
+    end
+    stopVoice()
+    fx.clip = nil
+end
+
+local function audioWatchdog()
+    -- Some hosts keep rendering the map but stop delivering game ticks.
+    if fx.lastTick and not fx.paused and (fx.clip or fx.due)
+        and vise.time and vise.time.clock then
+        local t = vise.time.clock()
+        if t - fx.lastTick > 0.25 then suspend(t, "HUD fallback") end
+    end
 end
 
 local function locate(car, model)
@@ -485,7 +651,7 @@ local function trackVoice(s)
         local moved, playing = pcall(vise.audio.move, fx.voice, x,y,z)
         if moved and playing then return end
         if moved and playing == false then
-            fx.voice, fx.location, fx.status = nil, nil, nil
+            fx.voice, fx.location, fx.status, fx.clip = nil, nil, nil, nil
             return
         end
     end
@@ -498,6 +664,7 @@ end
 local function fxPlay(name, preview)
     if fx.level == 3 then return end
     stopVoice()
+    fx.refill = nil
     local a = vise.audio
     local quiet = fx.level == 2
     local spatial = spatialAvailable()
@@ -524,13 +691,14 @@ local function fxPlay(name, preview)
         ok, result = pcall(a.play_at, file, x,y,z, reach)
         if ok and type(result) == "number" and result > 0 then
             fx.voice, fx.voiceGeneration = result, fx.prev.id
+            remember(name, preview, true)
             fx.location = "3D: following vehicle"
             return true
         end
         fx.location = "3D unavailable: check VISE audio"
     elseif a and a.play then
         ok, result = pcall(a.play, file)
-        if ok and result then return true end
+        if ok and result then remember(name, preview, false) return true end
     end
     vise.log("[AirRideFX] Could not play " .. file)
     return false
@@ -639,9 +807,80 @@ local function fxObserve(s, now)
         end
     end
 end
+local function resumeClip(c, s, now)
+    if not c or fx.level == 3 then return end
+    if not c.preview then
+        if not s or not s.selected or not s.online or not s.loaded or s.bike
+            or s.air.rigid or c.id ~= s.generation or not fx.prev then return end
+        if s.air.transition and (not fx.prev.moving or s.air.progress + 25 < fx.prev.progress) then return end
+    end
+    local kind, left = c.kind, c.ms - c.elapsed
+    if kind == "compressor" or kind == "pump" then
+        left = -(c.elapsed + (kind == "pump" and c.ms or 0))
+    else
+        -- A slow-motion menu can outlast the suspension animation.
+        -- Preserve the unplayed valve and refill when the car has settled.
+        if left >= 125 and (c.preview or s.air.transition or fx.prev.moving) then
+            fxValve(kind, left, now, c.preview)
+            return
+        end
+        if kind ~= "fill" then return end
+        -- The paired WAV has a 450 ms gap before the compressor starts.
+        left = left + 450
+        if left > 0 then
+            fx.refill = {time=now+math.min(450,left)/1000, id=c.id, preview=c.preview}
+            return
+        end
+    end
+    local offset = math.floor(-left/200 + 0.5)*200
+    if offset < 6400 then
+        fxPlay(offset == 0 and "compressor" or ("pump_"..tostring(offset)), c.preview)
+    end
+end
+
+local function observeWithPause(s, raw)
+    local t = wall(raw)
+    local delta = math.max(0,raw-(fx.lastRaw or raw))
+    fx.lastRaw, fx.lastTick = raw, t
+    fx.now = fx.now or raw
+    local reason = paused(t)
+    if reason then
+        suspend(t, reason)
+        fx.preview = nil
+        return
+    end
+    if fx.paused then
+        if not s then return end
+        if not s.online or not s.selected or not s.loaded or s.bike or s.air.rigid
+            or not fx.prev or s.generation ~= fx.prev.id then
+            fx.due, fx.refill, fx.watch = nil, nil, nil
+        end
+        local saved = fx.saved
+        fx.paused, fx.saved, fx.preview = false, nil, nil
+        resumeClip(saved,s,fx.now)
+    else
+        fx.now = fx.now + delta
+    end
+    if fx.clip and fx.clip.flat and (t-fx.clip.start)*1000 >= fx.clip.length then
+        fx.clip = nil
+    end
+    local r = fx.refill
+    if r then
+        if fx.level == 3 or fx.preview or (not r.preview and s and
+            (not s.selected or not s.online or not s.loaded or s.bike or s.air.rigid
+            or s.generation ~= r.id or s.air.transition)) or fx.now > r.time + 0.75 then
+            fx.refill = nil
+        elseif fx.now >= r.time and (s or r.preview) then
+            fx.refill = nil
+            fxPlay("compressor",r.preview)
+        end
+    end
+    fxObserve(s,fx.now)
+end
+
 local function airridefx_update(sample, now)
     if fx.disabled then return end
-    local ok, err = pcall(fxObserve, sample, now)
+    local ok, err = pcall(observeWithPause, sample, now)
     if not ok then
         stopVoice()
         fx.disabled = true
@@ -803,7 +1042,9 @@ vise.on_tick(function(dt)
     else
         state.online = false
     end
-    pollAlt(latest, clock)
+    if fx.paused then alt.tap, alt.held = nil, true
+    else pollAlt(latest, clock) end
+    checkPrompt()
     if visible and reportedVisible == nil then lastRenderAt = clock end
     if visible and clock - lastRenderAt > 0.75 then
         visible = false
@@ -812,6 +1053,7 @@ vise.on_tick(function(dt)
         vise.log("VI-Stance: " .. localMessage)
     end
     if vise.input.just_pressed("F6") then
+        savePrompt, saveWarning = nil, nil
         visible = not visible
         if visible then lastRenderAt = clock end
         useGame = false
@@ -935,13 +1177,20 @@ local function drawPresets()
     local air = state.air
     if not air then return end
     panel.separator()
-    panel.text("PRESETS")
+    panel.text("PRESETS / SAVE GUARD")
+    if saveWarning then panel.text(saveWarning)
+    elseif savePrompt then
+        local i = savePrompt.slot
+        panel.text(string.format("Replace %d with F %d / R %d mm? Confirm within 5s.",
+            i,state.values[1],state.values[6]))
+    end
     for i = 1, 3 do
         local saved = bit32.band(air.mask, bit32.lshift(1, i - 1)) ~= 0
         local values = air.presets[i]
         panel.text("Preset " .. i .. (air.active == i and " [selected]" or "") .. (saved and string.format("   F %d mm / R %d mm",values[1],values[4]) or " - empty"))
         airButton("Apply " .. i, "air_apply_" .. i); panel.same_line()
-        airButton("Save Preset " .. i, "air_save_" .. i); panel.same_line()
+        local confirm = savePrompt and savePrompt.slot == i
+        airButton((confirm and "Confirm " or "Save Preset ") .. i, "air_save_" .. i); panel.same_line()
         airButton("Bind: " .. bindName(air.binds[i]), "air_bind_" .. i); panel.same_line()
         airButton("Clear bind", "air_unbind_" .. i)
     end
@@ -972,7 +1221,7 @@ local function drawSuspensionMode()
     panel.text(string.format("Total transition time: %.2f s", air.duration / 1000))
     airButton("Duration -", "air_faster"); panel.same_line(); airButton("Duration +", "air_slower")
     panel.separator()
-    panel.text("AIRRIDEFX  0.4.0   /   All cars")
+    panel.text("AIRRIDEFX  0.4.2   /   All cars")
     airButton("Sound: " .. fx.levels[fx.level], "fx_level"); panel.same_line()
     airButton("Compressor: " .. fx.modes[fx.compressor], "fx_pump")
     airButton("Test drop", "fx_down"); panel.same_line()
@@ -984,7 +1233,8 @@ local function drawSuspensionMode()
         panel.text("F6 closed: Left Alt 1/2 | Right Alt 3")
         if alt.status ~= "" then panel.text(alt.status) end
         panel.text(fx.location or (spatialAvailable() and "3D: camera listener" or "Distance only (VISE 0.5+ for 3D)"))
-        panel.text("Test buttons play centred audio.")
+        if fx.pauseReason then panel.text("Last pause: "..fx.pauseReason)
+        else panel.text("Test buttons play centred audio.") end
         if fx.status then panel.text(fx.status) end
     end
     if air.transition then panel.text(string.format("Transition: %d%%", math.floor(air.progress / 10)))
@@ -1073,6 +1323,7 @@ end
 
 if nativeUI and nativeUI.on_hud then
     nativeUI.on_hud(function()
+        pcall(audioWatchdog)
         lastHudAt=clock
         if not useGame then drawPanel() end
     end)

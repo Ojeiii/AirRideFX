@@ -1,4 +1,4 @@
-"""Validate the AirRideFX 0.4.0 install tree with the Python standard library."""
+"""Validate the AirRideFX 0.4.2 install tree with the Python standard library."""
 from pathlib import Path
 import re
 import wave
@@ -29,4 +29,19 @@ for prefix in ("", "soft_"):
         rise = pcm(f"{prefix}up_{ms}", ms)
         refill = pcm(f"{prefix}fill_{ms}", ms + 6850)
         assert refill == rise + bytes(450 * 64) + pump, ms
-print("Checked the UI template, preferences helper and 146 WAV files.")
+    for offset in range(200, 6400, 200):
+        clip = pcm(f"{prefix}pump_{offset}", 6400 - offset)
+        assert clip[:2] == bytes(2)
+        assert clip[384:] == pump[offset*64+384:], offset
+
+with wave.open(str(audio / "silence.wav"), "rb") as w:
+    assert w.getparams()[:4] == (1, 2, 32000, 1024)
+    assert w.readframes(1024) == bytes(2048)
+assert len(list(audio.glob("*.wav"))) == 209
+alternative = (root / "Optional Single Click/vi_stance.luau").read_bytes()
+for template in (ui, alternative):
+    assert len(template) <= 65536 and b"AIRRIDEFX  0.4.2 " in template
+    for tag in (b"@STANCE_SESSION@", b"@STANCE_ADDRESS@"):
+        assert template.count(tag) == 1
+assert b"SAVE GUARD" in ui and b"SAVE GUARD" not in alternative
+print("Checked both templates, preferences and 209 WAV files.")

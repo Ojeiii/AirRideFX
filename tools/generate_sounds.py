@@ -110,3 +110,20 @@ for prefix in ('','soft_'):
   _,rise=wavfile.read(out/(prefix+'up_'+str(ms)+'.wav'))
   combined=np.concatenate([rise,np.zeros(round(sr*.45),dtype='<i2'),pump])
   wavfile.write(out/(prefix+'fill_'+str(ms)+'.wav'),sr,combined)
+
+
+# Resume the original compressor at 200 ms intervals with a 6 ms fade-in.
+import wave, struct
+audio = out
+def write(name,data):
+ with wave.open(str(audio/(name+'.wav')),'wb') as f:
+  f.setparams((1,2,32000,0,'NONE','not compressed'))
+  f.writeframes(data)
+write('silence',bytes(32*64))
+for pre in ('','soft_'):
+ with wave.open(str(audio/(pre+'compressor.wav')),'rb') as f: pcm=f.readframes(f.getnframes())
+ for ms in range(200,6400,200):
+  data=bytearray(pcm[ms*64:])
+  for i in range(192):
+   struct.pack_into('<h',data,2*i,round(struct.unpack_from('<h',data,2*i)[0]*i/192))
+  write(f'{pre}pump_{ms}',data)

@@ -1,15 +1,23 @@
-# AirRideFX 0.4.0
+# AirRideFX 0.4.2
 
 AirRideFX adds valve sounds, compressor refill audio and keyboard shortcuts to [VI-Stance](https://github.com/embrayage/VI-Stance) Airfit presets. It follows the suspension movement of the car selected by VI-Stance. Sounds are synthesized. No game files, save data or personal keybinding profiles are included. I wanted this to reflect the aftermarket car scene and adding some immersion to modified cars on air suspension. The VI-Stance mod can adjust any car's ride height so this mod will work accordingly.
 
 ## Install on Windows
 
-**Upgrading from 0.3.3?** Exit the game, back up the existing UI template and replace only `bin/plugins/vi-stance/ui/vi_stance.luau` with the one in this ZIP. The sound pack, settings helper, saved presets and TrueKeys configuration stay the same.
+[Download the full AirRideFX v0.4.2 ZIP](https://github.com/Ojeiii/AirRideFX/releases/download/v0.4.2/AirRideFX-v0.4.2.zip). Upgrading from an older version requires both folders below. Keep a separate backup of your VI-Stance `profiles` and `airlift` folders.
 
 1. Install [VI-Stance v0.8.7-alpha.1](https://github.com/embrayage/VI-Stance/releases/tag/v0.8.7-alpha.1) with VISE and the Luau plugin. Check that F6 works while seated in a car.
 2. Exit the game. Back up `bin/plugins/vi-stance/ui/vi_stance.luau` outside the game directory.
 3. Extract the AirRideFX ZIP. Merge just the **plugins** and **scripts** folders into the same runner directory as VI-Stance, usually `bin`. Replace the UI template. Keep the existing VI-Stance plugin and HUD files.
-4. Launch the game. In **F6 → Airfit**, scroll below **Duration +** and look for **AIRRIDEFX 0.4.0**. Select **Normal**, **After rise** and **Rise + pump** to preview the audio.
+4. Launch the game. In **F6 → Airfit**, scroll below **Duration +** and look for **AIRRIDEFX 0.4.2**. Select **Normal**, **After rise** and **Rise + pump** to preview the audio.
+
+## Menu audio and Save Guard
+
+Open the map or hold the weapon wheel during a refill. Close both menus to hear the rest. Only the audio pauses. The suspension can keep moving. The compressor resumes at the nearest 0.2-second offset and the valve uses the nearest remaining clip length. Changing cars cancels the interrupted sound.
+
+The wheel check uses the game action, Tab or controller LB held for 120 ms. Other uses of the same buttons can also pause playback. The map check uses the pause flag, overlay and game timer. If the runner suspends both game ticks and HUD callbacks, the script cannot silence the active WAV. Check **F6 → Airfit** for the last detected pause. Legacy playback and previews use a silent WAV that may interrupt other audio on the shared Windows sound channel.
+
+**Save Guard** is enabled in F6. Wait for the suspension and pending edits to finish. Empty slots save immediately. For an occupied slot, check the displayed heights and press **Confirm** on the same slot after half a second and within five seconds. Changing the car or stance cancels the prompt. To restore single-click saves, copy `Optional Single Click/vi_stance.luau` over `bin/plugins/vi-stance/ui/vi_stance.luau`. Both variants support menu audio. Backups are separate.
 
 ## Set up a car
 
@@ -48,6 +56,6 @@ On Windows with [VISE Luau 0.5.0 or newer](https://github.com/letilav0/VISE/rele
 
 ## Development
 
-The repository includes all 146 ready-to-play WAVs. Run `python tools/check.py` with Python 3.10+ to validate the installation files. Run `lua tools/test_spatial.lua` with Lua 5.3+ to simulate vehicle and camera motion, interruptions and compatibility playback. To regenerate the audio in a separate directory, install NumPy and SciPy and run `python tools/generate_sounds.py generated`. The reference build used NumPy 2.3.5 and SciPy 1.17.0.
+The repository includes all 209 ready-to-play WAVs. Run `python tools/check.py` with Python 3.10+ to validate the installation files. Run `lua tools/test_spatial.lua` with Lua 5.3+ to simulate vehicle and camera motion, interruptions and compatibility playback. Run `lua tools/test_menu_pause.lua` for the menu and resume tests. To regenerate the audio in a separate directory, install NumPy and SciPy and run `python tools/generate_sounds.py generated`. The reference build used NumPy 2.3.5 and SciPy 1.17.0.
 
 The key handling, spatial tracking and transition logic have been tested with simulated inputs. Live testing in LMB is still needed, particularly for the roof shortcut and audio timing. This project is an independent add-on. The modified UI is based on VI-Stance by embrayage and contributors. See the [upstream MIT license](LICENSE-VI-Stance.txt).

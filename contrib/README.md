@@ -1,4 +1,6 @@
-# Prepare a VI-Stance pull request
+# VI-Stance contribution for AirRideFX 0.4.0
+
+This archived upstream patch targets 0.4.0. Use the main installation folders for 0.4.2 menu audio and Save Guard.
 
 The [patch](VI-Stance.patch) applies to [embrayage/VI-Stance at 50b951e](https://github.com/embrayage/VI-Stance/commit/50b951ea5c541d6d13ee7601ac35303c2abdd11f). It adds a companion module to the existing F6 template. The optional pack generates its own sounds so the upstream repository does not need a large binary diff. The standalone installation remains available in the parent directory of this repository.
 
