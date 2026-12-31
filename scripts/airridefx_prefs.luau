@@ -1,4 +1,4 @@
--- AirRideFX 0.3.2. This script owns its own VISE store. Never put
+-- AirRideFX 0.4.3. This script owns its own VISE store. Never put
 -- preferences into the strict VI-Stance command document.
 local bus = vise.events
 if not bus or not bus.on or not bus.emit then return end
@@ -7,11 +7,11 @@ local function valid(n)
 end
 local function pair(data)
     if type(data) == "table" and valid(data.level) and valid(data.compressor) then
-        return {level = data.level, compressor = data.compressor}
+        return {level = data.level, compressor = data.compressor, trim = data.trim ~= false}
     end
 end
 local ok, stored = pcall(vise.storage.get, "sound")
-local current = ok and pair(stored) or {level = 1, compressor = 2}
+local current = ok and pair(stored) or {level = 1, compressor = 2, trim = true}
 local reply, changed = false, false
 bus.on("airridefx.v031.get", function() reply = true end)
 bus.on("airridefx.v031.set", function(payload)

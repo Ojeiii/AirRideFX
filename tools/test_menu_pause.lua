@@ -1,5 +1,5 @@
 -- Stub only the VISE calls. Run the shipping observer.
-local file=assert(io.open('plugins/vi-stance/ui/vi_stance.luau','r'))
+local file=assert(io.open('scripts/lib/airridefx.luau','r'))
 local src=file:read('*a') file:close()
 local code=assert(src:match('(%-%- AirRideFX [^\n]+ | car Airfit observer.-)%-%- End AirRideFX'))
 local factory=assert(load('local vise=...\n'..code..'\nreturn airridefx_update,fxAction,fx,audioWatchdog'))

@@ -127,3 +127,23 @@ for pre in ('','soft_'):
   for i in range(192):
    struct.pack_into('<h',data,2*i,round(struct.unpack_from('<h',data,2*i)[0]*i/192))
   write(f'{pre}pump_{ms}',data)
+# One solenoid per trim request. Short muffled fill and brighter open exhaust.
+# Use a separate stream so this never changes any of the preset sounds.
+rng=np.random.default_rng(43885)
+for up in (True,False):
+ for take in range(1,4):
+  t=np.arange(round(sr*(.119 if up else .137)))/sr
+  v=1+.045*(take-2)
+  close=(.057 if up else .066)*v
+  u=np.maximum(0,t-.004)
+  flow=ramp(t-.004,.0028 if up else .0015)*ramp(close-t,.012)
+  flow*=np.exp(-u/(.055 if up else .039))*(1+.06*flutter(t,140))
+  if up:
+   gas=.79*noise(t,530,2290)+.39*noise(t,2100,5080)+.16*noise(t,245,590)
+   gas+=.13*np.sin(phase(v*(865+410*(1-np.exp(-u/.026)))))
+  else:
+   gas=.92*noise(t,2700,9350)+.53*noise(t,1250,4040)+.17*noise(t,540,1020)
+   gas+=.14*np.sin(phase(v*(1750+1050*np.exp(-u/.018))))
+  x=gas*flow+click(t,.001,.27 if up else .22)+click(t,close,.19 if up else .14)
+  x=body(x)*(.095 if up else .115)
+  save(('trimup_' if up else 'trimdown_')+str(take),x)

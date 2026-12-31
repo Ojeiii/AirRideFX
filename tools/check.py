@@ -1,4 +1,4 @@
-"""Validate the AirRideFX 0.4.2 install tree with the Python standard library."""
+"""Validate the AirRideFX 0.4.3 install tree with the Python standard library."""
 from pathlib import Path
 import re
 import wave
@@ -10,7 +10,8 @@ assert len(ui) <= 65536
 for tag in (b"@STANCE_SESSION@", b"@STANCE_ADDRESS@"):
     assert ui.count(tag) == 1, tag
 assert (root / "scripts/airridefx_prefs.luau").is_file()
-lengths = [int(x) for x in re.findall(rb"\d+", ui.split(b"lengths = {")[1].split(b"}")[0])]
+module = (root / "scripts/lib/airridefx.luau").read_bytes()
+lengths = [int(x) for x in re.findall(rb"\d+", module.split(b"lengths = {")[1].split(b"}")[0])]
 assert len(set(lengths)) == len(lengths) == 24
 
 
@@ -23,6 +24,9 @@ def pcm(name, ms):
 
 
 for prefix in ("", "soft_"):
+    for take in range(1, 4):
+        pcm(f"{prefix}trimup_{take}", 119)
+        pcm(f"{prefix}trimdown_{take}", 137)
     pump = pcm(prefix + "compressor", 6400)
     for ms in lengths:
         pcm(f"{prefix}down_{ms}", ms)
@@ -37,11 +41,11 @@ for prefix in ("", "soft_"):
 with wave.open(str(audio / "silence.wav"), "rb") as w:
     assert w.getparams()[:4] == (1, 2, 32000, 1024)
     assert w.readframes(1024) == bytes(2048)
-assert len(list(audio.glob("*.wav"))) == 209
+assert len(list(audio.glob("*.wav"))) == 221
 alternative = (root / "Optional Single Click/vi_stance.luau").read_bytes()
 for template in (ui, alternative):
-    assert len(template) <= 65536 and b"AIRRIDEFX  0.4.2 " in template
+    assert len(template) <= 65536 and b"AIRRIDEFX  0.4.3 " in template
     for tag in (b"@STANCE_SESSION@", b"@STANCE_ADDRESS@"):
         assert template.count(tag) == 1
-assert b"SAVE GUARD" in ui and b"SAVE GUARD" not in alternative
-print("Checked both templates, preferences and 209 WAV files.")
+assert ui.replace(b"local saveGuard=true", b"local saveGuard=false") == alternative
+print("Checked both templates, preferences and 221 WAV files.")

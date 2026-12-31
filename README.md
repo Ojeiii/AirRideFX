@@ -1,29 +1,40 @@
-# AirRideFX 0.4.2
+# AirRideFX 0.4.3 for VI-Stance Apex
 
-AirRideFX adds valve sounds, compressor refill audio and keyboard shortcuts to [VI-Stance](https://github.com/embrayage/VI-Stance) Airfit presets. It follows the suspension movement of the car selected by VI-Stance. Sounds are synthesized. No game files, save data or personal keybinding profiles are included. I wanted this to reflect the aftermarket car scene and adding some immersion to modified cars on air suspension. The VI-Stance mod can adjust any car's ride height so this mod will work accordingly.
+[Download AirRideFX-v0.4.3.zip](https://github.com/Ojeiii/AirRideFX/releases/download/v0.4.3/AirRideFX-v0.4.3.zip)
 
-## Install on Windows
+**Keyboard navigation** If the F6 pointer stays still, open F6 and tap Up twice to select the tabs. Use Left and Right to switch tabs. From Stance, tap Right twice for Suspension, then Down three times and Enter for AirRideFX. A stationary cursor has been reported on a native setup. The cause is unconfirmed.
 
-[Download the full AirRideFX v0.4.2 ZIP](https://github.com/Ojeiii/AirRideFX/releases/download/v0.4.2/AirRideFX-v0.4.2.zip). Upgrading from an older version requires both folders below. Keep a separate backup of your VI-Stance `profiles` and `airlift` folders.
+## Install or upgrade
 
-1. Install [VI-Stance v0.8.7-alpha.1](https://github.com/embrayage/VI-Stance/releases/tag/v0.8.7-alpha.1) with VISE and the Luau plugin. Check that F6 works while seated in a car.
-2. Exit the game. Back up `bin/plugins/vi-stance/ui/vi_stance.luau` outside the game directory.
-3. Extract the AirRideFX ZIP. Merge just the **plugins** and **scripts** folders into the same runner directory as VI-Stance, usually `bin`. Replace the UI template. Keep the existing VI-Stance plugin and HUD files.
-4. Launch the game. In **F6 → Airfit**, scroll below **Duration +** and look for **AIRRIDEFX 0.4.2**. Select **Normal**, **After rise** and **Rise + pump** to preview the audio.
+1. Start with a working [VI-Stance v0.8.9-alpha.1](https://github.com/embrayage/VI-Stance/releases/tag/v0.8.9-alpha.1) installation with VISE and Luau. Check that F6 opens the Apex panel. This add-on needs the matching HUD and font files.
+2. Close the game. Back up `plugins/vi-stance/ui/vi_stance.luau` and your VI-Stance `profiles` and `airlift` folders outside the game directory.
+3. Find your active runner directory. It contains the working `plugins/vi-stance.asi` and the `scripts` folder. If you run native mode from a separate `native` folder, use that installation.
+4. Merge **plugins** and **scripts** from this ZIP into that directory. Allow matching files to be replaced. Keep your existing folders and all other files. Leave the optional folder out. No previous AirRideFX version is required.
+5. Check **F6 → Suspension → AirRideFX** for **0.4.3**. Choose **Normal** and click **Step up** and **Step down**. Use **< Back** to return to suspension controls.
+
+The add-on supplies a modified Apex template, `scripts/lib/airridefx.luau`, a preferences helper and 221 WAV files. It includes no ASI, profiles, preset data or keybinding files. VI-Stance regenerates `scripts/vi_stance.luau` on startup. Always install the template under plugins.
+
+## Height adjustment sounds
+
+In a car with Airfit enabled, use **F6 → Stance** to pick either axle. Tap + or − on Ride height or drag its slider. A softer intake plays when raising and a brighter exhaust plays when lowering. Resetting a height also plays the corresponding sound if the value changes. The optional phone app can use the same height commands.
+
+VI-Stance reports 5 mm height steps and has no pressure reading. Each confirmed adjustment triggers a short valve pulse. Fast slider updates combine at a maximum of one pulse every 75 ms. Three variants per direction reduce repetition. Manual pulses do not request a refill. The long preset sounds and pump timing are separate. Spatial playback allows a short pulse over a running compressor. On older single-channel audio, a running clip takes priority.
+
+**Height adjustment sounds** in AirRideFX switches manual sounds on or off independently. The two preview buttons remain available with the switch off. Sound level **Off** mutes all effects. A menu interrupts short pulses without replaying old adjustments. If the audio module is missing, the rest of Apex remains usable. Check that scripts/lib/airridefx.luau was copied and restart.
 
 ## Menu audio and Save Guard
 
 Open the map or hold the weapon wheel during a refill. Close both menus to hear the rest. Only the audio pauses. The suspension can keep moving. The compressor resumes at the nearest 0.2-second offset and the valve uses the nearest remaining clip length. Changing cars cancels the interrupted sound.
 
-The wheel check uses the game action, Tab or controller LB held for 120 ms. Other uses of the same buttons can also pause playback. The map check uses the pause flag, overlay and game timer. If the runner suspends both game ticks and HUD callbacks, the script cannot silence the active WAV. Check **F6 → Airfit** for the last detected pause. Legacy playback and previews use a silent WAV that may interrupt other audio on the shared Windows sound channel.
+The wheel check uses the game action, Tab or controller LB held for 120 ms. Other uses of the same buttons can also pause playback. The map check uses the pause flag, overlay and game timer. If the runner suspends both game ticks and HUD callbacks, the script cannot silence the active WAV. Check **F6 → Suspension → AirRideFX** for the last detected pause. Legacy playback and previews use a silent WAV that may interrupt other audio on the shared Windows sound channel.
 
-**Save Guard** is enabled in F6. Wait for the suspension and pending edits to finish. Empty slots save immediately. For an occupied slot, check the displayed heights and press **Confirm** on the same slot after half a second and within five seconds. Changing the car or stance cancels the prompt. To restore single-click saves, copy `Optional Single Click/vi_stance.luau` over `bin/plugins/vi-stance/ui/vi_stance.luau`. Both variants support menu audio. Backups are separate.
+**Save Guard** is enabled in F6. Wait for the suspension and pending edits to finish. Empty slots save immediately. For an occupied slot, check the displayed heights and press **Confirm** on the same slot after half a second and within five seconds. Changing the car or stance cancels the prompt. To restore single-click saves, copy `Optional Single Click/vi_stance.luau` over `plugins/vi-stance/ui/vi_stance.luau`. Both variants support menu audio. Backups are separate.
 
 ## Set up a car
 
-Set your driving height and click **Save Preset 2**. Lower both axles to the parked position and click **Save Preset 1**. Optionally save a third height in **Preset 3**. Save each slot explicitly. To change height alone, keep camber and track the same between slots.
+Set your driving height and click **Presets → Save** in slot 2. Lower both axles to the parked position and click **Save** in slot 1. Optionally save a third height in **Preset 3**. Save each slot explicitly. To change height alone, keep camber and track the same between slots.
 
-For automatic operation select **Moving 2**, **Stopped 2**, **Parked 1** and check **Automatic stop / moving / parked**. This keeps the car raised at red lights and lowers it when the engine shuts off. Try **All four** with a three-second duration. Configure each car separately.
+For automatic operation select **Moving 2**, **Stopped 2**, **Parked 1** and check **Automatic presets** under **Suspension**. This keeps the car raised at red lights and lowers it when the engine shuts off. Try **All four** with a three-second duration. Configure each car separately.
 
 | With F6 closed | Effect |
 | --- | --- |
@@ -50,12 +61,10 @@ On Windows with [VISE Luau 0.5.0 or newer](https://github.com/letilav0/VISE/rele
 
 - **After rise** plays the rise and pump in a single WAV with a 0.45-second gap. Timing follows the closest clip length. The pump can play early if the transition stalls. Another sound can interrupt the clip.
 - **After drop** starts a separate pump effect after a completed drop of at least 8 mm, with a 10-second cooldown. **Quiet** reduces volume by 6 dB.
-- If the preview works but the suspension is silent, try **Apply 1** and **Apply 2** with distinct heights. Manual slider edits, native vehicle menu actions, bikes and Static mode do not trigger automatic audio.
+- If the preview works but the suspension is silent, try **Apply** on slots 1 and 2 with distinct heights. Unrelated wheel edits, bikes and Static mode do not trigger automatic audio.
 - Sound preferences use a separate helper script. If controls freeze after a 0.3.0 upgrade, exit the game and move only `bin/scripts/.data/vi_stance.json` to a backup location. Preserve the profiles and airlift folders.
-- To uninstall, exit the game, restore your original VI-Stance UI template and TrueKeys backup, and remove only `scripts/airridefx_prefs.luau` and `scripts/airridefx/`. Check UI compatibility before updating VI-Stance.
+- To uninstall, exit the game, restore your original VI-Stance UI template and TrueKeys backup, and remove only `scripts/airridefx_prefs.luau`, `scripts/lib/airridefx.luau` and `scripts/airridefx/`. Check UI compatibility before updating VI-Stance.
 
-## Development
+## Compatibility
 
-The repository includes all 209 ready-to-play WAVs. Run `python tools/check.py` with Python 3.10+ to validate the installation files. Run `lua tools/test_spatial.lua` with Lua 5.3+ to simulate vehicle and camera motion, interruptions and compatibility playback. Run `lua tools/test_menu_pause.lua` for the menu and resume tests. To regenerate the audio in a separate directory, install NumPy and SciPy and run `python tools/generate_sounds.py generated`. The reference build used NumPy 2.3.5 and SciPy 1.17.0.
-
-The key handling, spatial tracking and transition logic have been tested with simulated inputs. Live testing in LMB is still needed, particularly for the roof shortcut and audio timing. This project is an independent add-on. The modified UI is based on VI-Stance by embrayage and contributors. See the [upstream MIT license](LICENSE-VI-Stance.txt).
+Tested with simulated Apex inputs, camera motion, menu pauses and saved preferences. Live in-game audio, timing and performance remain unverified. All sounds are synthesized. The modified Apex template is based on VI-Stance by embrayage and contributors. See LICENSE-VI-Stance.txt.

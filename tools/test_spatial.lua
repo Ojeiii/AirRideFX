@@ -1,7 +1,7 @@
 -- Run from the repository root with Lua 5.3+. Only the sound observer
 -- is plain Lua. Load it from the installed template to prevent test drift.
 local function observer(api)
-    local file = assert(io.open("plugins/vi-stance/ui/vi_stance.luau","r"))
+    local file = assert(io.open("scripts/lib/airridefx.luau","r"))
     local src = file:read("*a")
     file:close()
     local section = assert(src:match("(%-%- AirRideFX [^\n]+ | car Airfit observer.-)%-%- End AirRideFX"))
